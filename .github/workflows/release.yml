@@ -1,0 +1,102 @@
+name: release
+
+# 推 v* 标签（或手动指定已有标签重跑）时：
+# 校验 tag == SKILL.md 版本 → 构建三产物 → 生成 Release 说明（取 CHANGELOG 对应小节）
+# → 建 Release 并挂：版本化三产物 + SHA256SUMS.txt + 固定名副本（供 releases/latest/download 直链）
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已存在的标签（例如 v9.11.0）；留空则用触发本次运行的标签"
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 构建产物 + 回环自检
+        run: python tools/build_release.py
+
+      - name: 校验 tag 与 SKILL.md 版本一致
+        run: |
+          VER=$(python tools/build_release.py --print-version)
+          echo "SKILL.md version=$VER  tag=$TAG"
+          test "v$VER" = "$TAG"
+
+      - name: 仓库一致性校验
+        run: python tools/check_repo.py
+
+      - name: 生成 Release 说明（CHANGELOG 对应小节 + 安装提示）
+        run: |
+          python - "$TAG" <<'PY'
+          import re, sys, pathlib
+          tag = sys.argv[1]
+          ver = tag.lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(r"(?ms)^## v%s(?: ·|（|\s|$).*?(?=^## v|\Z)" % re.escape(ver), text)
+          body = m.group(0).strip() if m else "## v%s\n" % ver
+          repo = "${{ github.repository }}"
+          footer = (
+              "\n\n---\n\n"
+              "- 安装 / 更新 / 回滚说明：`docs/多平台安装与迭代.md`\n"
+              "- 固定直链（永远最新正式版）：\n"
+              "  - 文件夹版 `https://github.com/%s/releases/latest/download/znmz.zip`\n"
+              "  - 扁平版 `https://github.com/%s/releases/latest/download/znmz-flat.zip`\n"
+              "  - 单文件 `https://github.com/%s/releases/latest/download/znmz-single.md`\n"
+              "- 校验：`SHA256SUMS.txt`（同时附在本次 Release）\n"
+          ) % (repo, repo, repo)
+          pathlib.Path("release_notes.md").write_text(body + footer, encoding="utf-8")
+          print(body)
+          PY
+
+      - name: 准备固定文件名的副本（latest 直链用）
+        run: |
+          set -e
+          VER="${TAG#v}"
+          mkdir -p alias
+          cp "dist/znmz-v${VER}.zip"        alias/znmz.zip
+          cp "dist/znmz-v${VER}-flat.zip"   alias/znmz-flat.zip
+          cp "dist/znmz-v${VER}-single.md"  alias/znmz-single.md
+          ls -l alias
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在：只覆盖上传产物"
+            gh release edit "$TAG" --notes-file release_notes.md --latest
+          else
+            gh release create "$TAG" \
+              --title "$TAG · ZNMZ 终南木作内容中枢（文员版）" \
+              --notes-file release_notes.md \
+              --latest
+          fi
+          gh release upload "$TAG" \
+            dist/znmz-v*.zip \
+            dist/znmz-v*-single.md \
+            dist/SHA256SUMS.txt \
+            alias/znmz.zip \
+            alias/znmz-flat.zip \
+            alias/znmz-single.md \
+            --clobber
+          # 兜底：确保发布为正式版（非草稿）且成为 latest，否则 releases/latest/download 直链不可用
+          gh release edit "$TAG" --draft=false --latest
