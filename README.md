@@ -84,5 +84,5 @@ docs/          多平台安装与迭代.md / 维护流程.md
 
 - `main` 永远最新；`tag vX.Y.Z` 是不可变只读快照；`Releases` 挂三个产物 + `SHA256SUMS.txt` + 固定直链副本。
 - 本版 **v0.2.0** 是改名为 ZNMZ 后的第一版；内容对应旧版 v0.1.0 之后内部迭代到 0.7.2 的全部成果（9 个小号 + 蓝V主账号、三库、痛点库、G12–G17、主账号规则）。
-- 一个版本只升不改：发错不移动旧 tag，发更高版本覆盖。CI：`validate.yml` 守门（打包 + 一致性 + 内容改了必须升版本），`release.yml` 推 tag 自动建 Release。
-- 维护机一条命令发版：`python tools/ship.py --from-master --bump minor --title "…" --changes "a|b|c"`（详见 `docs/维护流程.md`）。
+- 一个版本只升不改：发错不移动旧 tag，发更高版本覆盖。守门靠 `tools/check_repo.py`（版本 / README / 文档 / CHANGELOG / 哈希一致）；发版用 `tools/ship.py` 推 main+tag，再用 `gh release create` 挂三产物与固定直链副本。
+- 维护机发版：`python tools/ship.py --from-master --bump minor --title "…" --changes "a|b|c"`，再按 `docs/维护流程.md` 建 Release 并挂资产。
