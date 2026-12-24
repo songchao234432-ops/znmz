@@ -4,7 +4,7 @@
 
 校验（任何一条不过 → 退出码 1）：
   1. znmz/SKILL.md：frontmatter 的 name == znmz，metadata.version 为 X.Y.Z；
-     只允许 32 个 .md 文本文件（不含二进制 / 脚本）。
+     仅分发明确列出的规则、公司资料和本地助手。
   2. README.md 里的「**当前版本**：vX.Y.Z」== SKILL.md 的 version。
   3. README.md / docs/（验收摘要.md 除外）里出现过的
      znmz-vX.Y.Z*.zip / -single.md 全是当前版本，不能残留旧版本名。
@@ -27,7 +27,8 @@ README = ROOT / "README.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 DOCS = ROOT / "docs"
 DIST = ROOT / "dist"
-ALLOWED_TOP = ("SKILL.md", "personas", "rules", "knowledge", "data")
+from build_release import ALLOWED, build_single, load_files, validate
+import zipfile
 
 
 def read(p):
@@ -47,12 +48,8 @@ def main():
     files = sorted(p.relative_to(SRC).as_posix() for p in SRC.rglob("*") if p.is_file())
     if "SKILL.md" not in files:
         raise SystemExit("ERROR: 缺少 znmz/SKILL.md")
-    bad_ext = [f for f in files if not f.lower().endswith(".md")]
-    if bad_ext:
-        errors.append("技能包内只允许 .md 文件，发现: " + ", ".join(bad_ext))
-    for top in ALLOWED_TOP:
-        if top not in [f.split("/", 1)[0] for f in files]:
-            errors.append("znmz/ 缺少顶层条目: " + top)
+    if set(files) != ALLOWED:
+        errors.append("分发清单不符：" + str(sorted(set(files) ^ ALLOWED)))
 
     skill = read(SRC / "SKILL.md")
     fm = re.match(r"^---\n(.*?)\n---\n", skill, re.S)
@@ -126,12 +123,22 @@ def main():
             if ["%s  %s" % (h, n) for h, n in block] != sum_lines:
                 errors.append("README 的哈希块与 dist/SHA256SUMS.txt 不一致（应由 tools/ship.py 回写）")
 
+    entries = load_files()
+    validate(entries, ver)
+    for suffix, prefix in ((".zip", "znmz/"), ("-flat.zip", "")):
+        with zipfile.ZipFile(DIST / ("znmz-v" + ver + suffix)) as z:
+            if z.testzip() or z.namelist() != [prefix + n for n, _ in entries]:
+                errors.append("压缩包清单不符：" + suffix)
+            elif any(z.read(prefix + n) != text.encode("utf-8") for n, text in entries):
+                errors.append("压缩包与源文件不同：" + suffix)
+    if read(DIST / ("znmz-v" + ver + "-single.md")) != build_single(entries, ver):
+        errors.append("单文件参考版与源文件不同")
     if errors:
         print("FAIL（v%s）：" % ver)
         for e in errors:
             print("  - " + e)
         sys.exit(1)
-    print("OK  v%s  文件=%d  md=OK  README=OK  docs=OK  CHANGELOG=OK  dist=OK"
+    print("OK  v%s  文件=%d  sources=OK  README=OK  docs=OK  CHANGELOG=OK  dist=OK"
           % (ver, len(files)))
 
 

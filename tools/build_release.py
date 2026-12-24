@@ -10,7 +10,7 @@
 产物（dist/）：
   znmz-v<ver>.zip         顶层目录 znmz/（WorkBuddy 上传 / 文件夹型客户端）
   znmz-v<ver>-flat.zip    SKILL.md 直接在 ZIP 根目录（豆包等要求根目录 SKILL.md 的平台）
-  znmz-v<ver>-single.md   单文件自包含版（全部内容合并为一个 md，不依赖任何目录）
+  znmz-v<ver>-single.md   单文件只读参考（不含程序，不能记账）
   SHA256SUMS.txt
 """
 import argparse
@@ -47,16 +47,34 @@ def sort_key(rel):
     return (TOP_ORDER.get(top, 9), rel)
 
 
+ALLOWED = {
+    "SKILL.md",
+    "knowledge/店铺知识库.md",
+    "rules/主笔.md",
+    "rules/交付.md",
+    "rules/岗位观察.md",
+    "rules/当班.md",
+    "rules/接班与复核.md",
+    "rules/素材与答疑.md",
+    "rules/记录与成长.md",
+    "rules/运营实务.md",
+    "rules/验稿.md",
+    "scripts/desk.py",
+}
+
+
 def load_files():
     if not SRC.is_dir():
         fail("找不到技能目录: %s" % SRC)
     entries = []
     for p in sorted(SRC.rglob("*")):
+        if p.is_symlink() or not p.resolve().is_relative_to(SRC.resolve()):
+            fail("不接收链接：" + str(p))
         if not p.is_file():
             continue
-        if p.suffix.lower() != ".md":
-            fail("技能包内只允许 .md 文本文件，发现: %s" % p.relative_to(SRC))
         rel = p.relative_to(SRC).as_posix()
+        if rel not in ALLOWED:
+            fail("文件不在分发清单内：" + rel)
         raw = p.read_bytes()
         if raw.startswith(b"\xef\xbb\xbf"):
             fail("含 BOM（应为无 BOM UTF-8）: " + rel)
@@ -68,6 +86,8 @@ def load_files():
         if not text.endswith("\n"):
             text += "\n"
         entries.append((rel, text))
+    if {n for n, _ in entries} != ALLOWED:
+        fail("缺少分发文件：" + str(sorted(ALLOWED - {n for n, _ in entries})))
     entries.sort(key=lambda x: sort_key(x[0]))
     if not entries or entries[0][0] != "SKILL.md":
         fail("技能根目录缺少 SKILL.md")
@@ -94,7 +114,7 @@ def parse_frontmatter(text):
 def validate(entries, version):
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         fail("版本号必须形如 0.1.0: %r" % version)
-    ref_re = re.compile(r"`((?:rules|knowledge|personas|data)/[^`\s]+\.md)`")
+    ref_re = re.compile(r"`((?:rules|knowledge|scripts)/[^`\s]+\.(?:md|py))`")
     abs_re = re.compile(r"(?:^|[\s(（\"'`])[A-Za-z]:[/\\]|/Users/|/home/|\.workbuddy")
     have = {rel for rel, _ in entries}
     missing, refs, abs_hits = [], 0, []
@@ -113,7 +133,7 @@ def validate(entries, version):
         fail("引用的文件不存在: " + "; ".join(missing[:10]))
     if abs_hits:
         fail("出现绝对路径/个人目录写法: " + "; ".join(abs_hits[:10]))
-    print("校验通过：%d 个 md 文件，%d 处文件引用全部存在，0 处绝对路径" % (len(entries), refs))
+    print("校验通过：%d 个分发文件，%d 处文件引用全部存在，0 处绝对路径" % (len(entries), refs))
 
 
 def zip_write(path, entries, arc_prefix=""):
@@ -132,15 +152,14 @@ def zip_write(path, entries, arc_prefix=""):
 def build_single(entries, version):
     skill_text = entries[0][1]
     fm, body, _, _ = parse_frontmatter(skill_text)
-    others = entries[1:]
+    others = [(k, v) for k, v in entries[1:] if k.endswith(".md")]
     lines = []
     lines.append("---")
     lines.append(fm)
     lines.append("---")
     lines.append("")
-    lines.append(f"> **【单文件自包含版 · v{version}】** 本文件已把 `{PACKAGE_NAME}` 技能包的全部 {len(entries)} 个 Markdown 文件合并成一份：**不需要任何文件夹、不需要解压、不依赖固定安装路径**，上传到任意支持文档/提示词的 AI 工具即可使用。")
-    lines.append("> 使用方式：把本文件整体交给 AI。AI 按下面 §00（原 SKILL.md）的流程办事；文中凡是引用 `rules/…`、`knowledge/…`、`personas/…`、`data/…` 的地方，直接在下面的文件索引里找到同名文件那一节来读，不要去文件系统里找。")
-    lines.append("")
+    lines.append(f"> **单文件参考版 · v{version}**：含公司知识库和写作规则，不含本地程序。")
+    lines.append("> 本文档仅供选题、草稿和人工核对。以下涉及本地程序的步骤仅说明完整包功能；禁止声称已查账、已保存、已独审或已发布。请按章节名查阅引用的规则。")
     lines.append("## 文件索引（原路径 → 本文件章节）")
     lines.append("")
     lines.append("| 节 | 原路径 | 行数 |")
@@ -163,7 +182,7 @@ def build_single(entries, version):
         lines.append("")
         lines.append(text.rstrip("\n"))
         lines.append("")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def sha256_bytes(data):
@@ -192,7 +211,7 @@ def main():
 
     DIST.mkdir(parents=True, exist_ok=True)
     for old in DIST.glob("znmz-v*"):
-        if old.is_file():
+        if old.is_file() and re.fullmatch(r"znmz-v[0-9]+\.[0-9]+\.[0-9]+(?:(?:-flat)?\.zip|-single\.md)", old.name):
             old.unlink()
     sums = DIST / "SHA256SUMS.txt"
     if sums.exists():
@@ -234,6 +253,8 @@ def main():
                 fail("flat zip 回环不一致: " + rel)
 
     for rel, text in entries:
+        if not rel.endswith(".md"):
+            continue
         probe = text.rstrip("\n")
         if rel == "SKILL.md":
             probe = body.rstrip("\n")
@@ -252,7 +273,7 @@ def main():
     print("版本：v%s" % version)
     for f in files + [sums]:
         print("  %-38s %9d B" % (f.name, f.stat().st_size))
-    print("回环自检通过（folder/flat 逐文件一致；单文件含全部 %d 个文件）" % len(entries))
+    print("回环自检通过（folder/flat 逐文件一致；单文件含 %d 份 Markdown）" % sum(n.endswith(".md") for n, _ in entries))
 
 
 if __name__ == "__main__":

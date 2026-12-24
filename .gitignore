@@ -3,3 +3,11 @@ Thumbs.db
 __pycache__/
 *.pyc
 .build_facts.json
+# 本地运营资料
+*.db
+*.db-*
+*.sqlite*
+.znmz-project
+独审/
+.env
+.env.*

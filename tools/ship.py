@@ -1,34 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""终南木作技能 · 一键发版（维护机用，不打进技能包）
-
-把「同步母版 → 升版本 → 写 CHANGELOG → 改 README/文档版本引用 → 重建 dist → 提交 → 打 tag → 推送」
-合成一条命令。推 tag 后由 GitHub Actions（.github/workflows/release.yml）自动建 Release 并挂上三个产物。
-
-用法：
-  python tools/ship.py --bump minor --title "写作风格卡细化（第 17 轮）" \\
-      --changes "要点1|要点2" --from-master
-  python tools/ship.py --version 0.2.0 --title "..." --from-master
-  python tools/ship.py --bump patch --title "..." --dry-run
-
-参数：
-  --bump patch|minor|major   在当前版本上加一档（以 znmz/SKILL.md 的 metadata.version 为准）
-  --version X.Y.Z            直接指定新版本（必须大于当前版本，且该 tag 不存在）
-  --title TEXT               CHANGELOG 小节标题（同时用于 commit 与 tag 说明）
-  --changes "a|b|c"          要点列表，用 | 或换行分隔；不给则只写标题
-  --from-master [PATH]       先从维护机母版同步运行文件到 znmz/
-                             （默认 ~/.workbuddy/skills/znmz；只同步运行必需的 32 个 md，
-                              自动跳过 第N轮/实测/同题样稿 等测试样稿）
-  --dry-run                  只打印计划，不写文件、不提交
-  --no-push                  本地提交 + 打 tag，不推送
-
-规则：
-  - 版本号唯一来源：znmz/SKILL.md 的 metadata.version；tag 必须是 v<version>。
-  - 0.x 起步阶段：修错字/格式升 patch；改内容（personas/rules/knowledge/data）或兼容性调整升 minor；
-    到 1.0.0 之后，破坏性改动才升 major（0.x 的破坏性改动也至少升 minor 并在 CHANGELOG 标迁移）。
-  - 已打出的 tag 不移动、不删除；出问题就再发一个更高版本。
-  - 不要手改 dist/ 和 README 的哈希块：本脚本重跑 build_release.py 后自动回写。
+"""ZNMZ 维护端：升版、构建、校验和推送。Release 另行创建。
+默认使用仓库的 znmz/。如指定 --from-master PATH，只读公开分发清单。
+先用 --dry-run 预览。--no-push 只提交并打本地标签。
 """
+
 import argparse
 import datetime
 import re
@@ -42,10 +18,9 @@ DIST = ROOT / "dist"
 README = ROOT / "README.md"
 CHANGELOG = ROOT / "CHANGELOG.md"
 DOCS = ROOT / "docs"
-DEFAULT_MASTER = Path.home() / ".workbuddy" / "skills" / "znmz"
+from build_release import ALLOWED, load_files
+DEFAULT_MASTER = SRC
 
-ALLOWED_TOP = ("SKILL.md", "personas", "rules", "knowledge", "data")
-TEST_SAMPLE_RE = re.compile(r"(第\d+轮|实测|同题样稿)")
 VER_RE = re.compile(r'(?m)^(\s*version:\s*")(\d+\.\d+\.\d+)(")\s*$')
 HASH_BLOCK_RE = re.compile(
     r"(?m)^[0-9a-f]{64}  znmz-.*\n(?:[0-9a-f]{64}  znmz-.*\n)*"
@@ -95,28 +70,16 @@ def bump_version(cur, kind):
 
 
 def collect_master(src):
-    """母版 → {相对路径: 文件路径}，只收运行必需的 md；测试样稿跳过。"""
-    if not src.is_dir():
-        fail("母版目录不存在: %s" % src)
-    files, skipped = {}, []
-    for top in ALLOWED_TOP:
-        p = src / top
-        if not p.exists():
-            fail("母版缺少: %s" % p)
-        if p.is_file():
-            files[top] = p
-            continue
-        for f in sorted(p.rglob("*")):
-            if not f.is_file():
-                continue
-            rel = f.relative_to(src).as_posix()
-            if f.suffix.lower() != ".md":
-                fail("母版运行文件里出现非 .md: " + rel)
-            if TEST_SAMPLE_RE.search(f.name):
-                skipped.append(rel)
-                continue
-            files[rel] = f
-    return files, skipped
+    """只同步公开分发清单，禁止从旧版目录推断新包或搬运资料库。"""
+    if not src.is_dir() or src.is_symlink():
+        fail("无效母版")
+    files = {n: src / n for n in ALLOWED}
+    for name, path in files.items():
+        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(src.resolve()):
+            fail("母版缺失或链接无效：" + name)
+    if any(p.is_file() and p.relative_to(SRC).as_posix() not in ALLOWED for p in SRC.rglob("*")):
+        fail("仓库技能目录含清单外文件，禁止覆盖")
+    return files, []
 
 
 def changed_files():
@@ -147,6 +110,7 @@ def main():
     args = ap.parse_args()
 
     # ---------- 0. 前置检查 ----------
+    load_files()
     if run(["git", "status", "--porcelain"]).stdout.strip():
         fail("工作区不干净，先提交或清理再发版")
     for key in ("user.name", "user.email"):
@@ -219,13 +183,8 @@ def main():
     # ---------- 3. 写内容 ----------
     if sync_plan is not None:
         new_texts, added, removed, modified, _ = sync_plan
-        for rel in removed:
-            p = SRC / rel
-            if p.exists():
-                p.unlink()
-        for d in sorted([p for p in SRC.rglob("*") if p.is_dir()], key=lambda x: -len(x.parts)):
-            if not any(d.iterdir()):
-                d.rmdir()
+        if removed:
+            fail("禁止自动删除文件，请单独核对")
         for rel, text in new_texts.items():
             p = SRC / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -271,7 +230,7 @@ def main():
         fail("check_repo.py 未通过，已中止（改动留在工作区，未提交）")
 
     # ---------- 6. 提交、打 tag、推送 ----------
-    run(["git", "add", "-A"])
+    run(["git", "add", "-A", "--", "znmz", "docs", "README.md", "CHANGELOG.md", "dist/SHA256SUMS.txt", "dist/znmz-v*.zip", "dist/znmz-v*-single.md"])
     msg = "release: v%s %s" % (new_ver, args.title)
     run(["git", "commit", "-m", msg])
     run(["git", "tag", "-a", tag, "-m", msg])
@@ -284,7 +243,7 @@ def main():
     url = run(["git", "remote", "get-url", "origin"]).stdout.strip()
     m = re.search(r"github\.com[:/](.+?)(?:\.git)?$", url)
     repo = m.group(1) if m else "<owner>/<repo>"
-    print("\n完成。查看自动发版: https://github.com/%s/actions" % repo)
+    print("\n推送完成。请另行创建 Release: https://github.com/%s/releases" % repo)
     print("Release 页面: https://github.com/%s/releases/tag/%s" % (repo, tag))
 
 
